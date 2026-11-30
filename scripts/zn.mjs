@@ -174,6 +174,19 @@ function pick(body, keys) {
   return out;
 }
 
+// Mounts decide which storage a workload can see at all. `--mount-disk-ids` and
+// `--bucket-mount-ids` take comma-separated grant IDs from `zn.mjs mounts`.
+const idList = (v) => (v === undefined || v === true
+  ? undefined
+  : v.split(',').map((s) => s.trim()).filter(Boolean));
+const jsonArg = (v) => (typeof v === 'string' ? JSON.parse(v) : undefined);
+const mountFields = (flags) => pick({
+  mount_disk_ids: idList(flags['mount-disk-ids']),
+  bucket_mount_ids: idList(flags['bucket-mount-ids']),
+  project_mount_paths: jsonArg(flags['project-mount-paths']),
+  mount_path_overrides: jsonArg(flags['mount-path-overrides']),
+}, ['mount_disk_ids', 'bucket_mount_ids', 'project_mount_paths', 'mount_path_overrides']);
+
 async function main() {
   const { pos, flags } = parseArgs(process.argv.slice(2));
   const cmd = pos[0];
@@ -183,6 +196,7 @@ async function main() {
   caps                        identity, token scopes, resource zones
   whoami | quota | hours      profile:read
   projects
+  mounts                      storage grants: mount disks (Fileset) + bucket mounts
   offerings [--project-id ID] catalog:read
   admission <offering> [--workload-type instance|job] [--project-id ID]
             [--resource-zone Z] [--execution-class standard|low_priority]
@@ -193,10 +207,14 @@ async function main() {
             [--q TEXT] [--page N] [--page-size N] [--all]   catalog:read
   create <offering> --name NAME [--project-id ID] [--resource-zone Z]
             [--storage-mode MODE] [--image-id ID] [--execution-class C]
-            [--funding-mode MODE] [--intent NAME] [--wait SECONDS] [--json FILE]
+            [--funding-mode MODE] [--mount-disk-ids A,B] [--bucket-mount-ids A,B]
+            [--project-mount-paths JSON] [--mount-path-overrides JSON]
+            [--intent NAME] [--wait SECONDS] [--json FILE]
   job-create <offering> --name NAME --entrypoint CMD [--project-id ID]
             [--resource-zone Z] [--execution-class standard|low_priority]
             [--funding-mode MODE] [--replicas N] [--image-id ID]
+            [--mount-disk-ids A,B] [--bucket-mount-ids A,B]
+            [--project-mount-paths JSON] [--mount-path-overrides JSON]
             [--intent NAME] [--wait SECONDS]
   jobs [--page N] [--page-size N] [--project-id ID]
   job <platform-job-id>
@@ -219,6 +237,24 @@ async function main() {
     case 'quota': return emit(await call('GET', '/me/quota-usage'));
     case 'hours': return emit(await call('GET', '/me/card-hours'));
     case 'projects': return emit(await call('GET', '/projects'));
+
+    case 'mounts': {
+      const disks = (await call('GET', '/me/mount-disks')).disks ?? [];
+      const buckets = (await call('GET', '/me/bucket-mounts')).mounts ?? [];
+      return emit({
+        disks: disks.map((d) => ({
+          id: d.id, display_name: d.display_name, mount_path: d.mount_path,
+          writable: d.writable, dataset: d.dataset, vendor: d.vendor,
+          project_id: d.assignee_type === 'project' ? d.assignee_id : null,
+          project_directories: d.project_directories ?? [],
+        })),
+        buckets: buckets.map((b) => ({
+          id: b.id, bucket: b.bucket, project_id: b.project_id ?? null,
+          mount_path: b.mount_path, read_only: b.read_only,
+          vendor: b.vendor, resource_zone: b.resource_zone,
+        })),
+      });
+    }
 
     case 'offerings': {
       const q = flags['project-id'] ? `?project_id=${flags['project-id']}` : '';
@@ -317,6 +353,7 @@ async function main() {
           funding_mode: flags['funding-mode'],
           entry_point: flags['entry-point'],
         }, ['name', 'project_id', 'resource_zone', 'storage_mode', 'image_id', 'execution_class', 'funding_mode', 'entry_point']),
+        ...mountFields(flags),
       };
       const intent = flags.intent ?? `create-${id}-${name}`;
       const key = intentKey(intent, body);
@@ -358,6 +395,7 @@ async function main() {
           image_id: flags['image-id'],
           description: flags.description,
         }, ['project_id', 'resource_zone', 'execution_class', 'funding_mode', 'replicas', 'image_id', 'description']),
+        ...mountFields(flags),
       };
       const intent = flags.intent ?? `create-job-${id}-${name}`;
       const key = intentKey(intent, body);

@@ -48,13 +48,16 @@ cp -r . <project>/.agents/skills/zenith-jobs  # project-level
 ZN="node scripts/zn.mjs"
 
 $ZN caps | whoami | quota | hours | projects
+$ZN mounts                                          # storage grants: mount disks + buckets
 $ZN offerings [--project-id ID] [--full]
 $ZN images <offering> [--workload JOB|DEV_INSTANCE] [--resource-zone Z] [--q KW] [--page-size N] [--all]
 $ZN zones <offering> [--workload-type job] [--execution-class C]
 $ZN admission <offering> --workload-type job --resource-zone Z [--project-id ID]
 $ZN job-create <offering> --name N --entrypoint "CMD" --intent K \
       [--project-id ID] [--image-id ID] [--resource-zone Z] \
-      [--execution-class standard|low_priority] [--funding-mode MODE] [--replicas N] [--wait SEC]
+      [--execution-class standard|low_priority] [--funding-mode MODE] [--replicas N] \
+      [--mount-disk-ids A,B] [--bucket-mount-ids A,B] \
+      [--project-mount-paths JSON] [--mount-path-overrides JSON] [--wait SEC]
 $ZN jobs | job <id> | logs <id> [--lines N] [--worker W]
 $ZN replicas <id> | metrics <id> [--minutes N]
 $ZN job-cancel <id> --intent K | op <operation-id>
@@ -70,6 +73,7 @@ JSON goes to stdout, diagnostics to stderr. Exit codes follow the platform CLI: 
 - `202` means accepted, not running. `PENDING` can last minutes to hours.
 - `image_id` must come from the offering's own image catalog and match the resource zone. If omitted, the platform picks a default and no API will tell you afterwards which image ran.
 - Job logs come back newest-first with the text in `body`.
+- Storage is not granted implicitly: `project_id` alone may leave the container without `/project/fileset/...`. Pass `--mount-disk-ids` (Fileset/GPFS) and `--bucket-mount-ids` (object store) with IDs from `$ZN mounts`. Fileset disks are a different filesystem from bucket mounts; mount paths can be remapped with `--project-mount-paths` / `--mount-path-overrides`.
 - Training jobs have no interactive terminal and cannot be SSH'd into; write checkpoints to persistent storage.
 - Nothing here grants platform or project administration. Only the operations your token scopes allow are reachable.
 

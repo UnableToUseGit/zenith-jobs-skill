@@ -28,20 +28,40 @@ Token 只放 `$ZENITH_API_TOKEN` 或 `~/.zenith/token`（0600）。别打印、�
 
 ```
 $ZN caps | whoami | quota | hours | projects      身份、配额、卡时
+$ZN mounts                                        存储授权：Fileset 盘 + 对象存储桶
 $ZN offerings [--project-id ID] [--full]          规格：id / GPU / 单价 / 各区能力
 $ZN images <offering> [--workload JOB|DEV_INSTANCE] [--resource-zone Z] [--q KW] [--page-size N] [--all]
 $ZN zones <offering> [--workload-type job] [--execution-class C]        各区余量 / worker / 准入
 $ZN admission <offering> --workload-type job --resource-zone Z [--project-id ID]
 $ZN job-create <offering> --name N --entrypoint "CMD" --intent K
       [--project-id ID] [--image-id ID] [--resource-zone Z]
-      [--execution-class standard|low_priority] [--funding-mode MODE] [--replicas N] [--wait SEC]
+      [--execution-class standard|low_priority] [--funding-mode MODE] [--replicas N]
+      [--mount-disk-ids A,B] [--bucket-mount-ids A,B]
+      [--project-mount-paths JSON] [--mount-path-overrides JSON] [--wait SEC]
 $ZN jobs | job <id> | logs <id> [--lines N] [--worker W]
 $ZN replicas <id> | metrics <id> [--minutes N]
 $ZN job-cancel <id> --intent K | op <operation-id>
 ```
 
+## 项目与存储：容器里能不能看到数据
+
+提交时控制台的两个选项不是可选的装饰，它们就是 API 的 `project_id` 和挂载参数；**不传就等于容器里没有这些路径**，entrypoint 里的绝对路径会直接 `No such file or directory`。
+
+| 控制台选项 | API 字段 | 拿 ID 的命令 | 容器内的路径 |
+|---|---|---|---|
+| 所属项目 | `project_id` | `$ZN projects` | 决定额度归属，并启用该项目的默认挂载 |
+| 存储（Fileset 盘） | `mount_disk_ids` | `$ZN mounts` → `disks[]` | `disks[].mount_path`，如 `/project/fileset/<identifier>` |
+| 对象存储桶 | `bucket_mount_ids` | `$ZN mounts` → `buckets[]` | `buckets[].mount_path`，如 `/projects/<identifier>/buckets/<bucket>` |
+
+- 两者是**不同的文件系统**：Fileset 是 GPFS/vepfs，桶是 TOS 对象存储挂载（只有 POSIX 外壳）。仓库和数据在 Fileset 上，别把两者混为一谈。
+- `mount_disk_ids` 里的项目盘只能挂到同一个 `project_id` 的任务上；`bucket_mount_ids` 里的项目桶也必须属于选中项目。两个来源的区域要对齐（见下）。
+- 挂载路径可以改：`--project-mount-paths '{"<grant id>":"/some/root"}'`（按绑定/授权 ID）、`--mount-path-overrides '{"<baseline path>":"/some/root"}'`（按原始容器路径）。受保护命名空间（`/projects`、`/mnt/buckets`、`/.rootfs` 等）不能作为目标。
+- 具体 ID 不写进文档：ID 会变，也不该在公开仓库里留账号资源标识。每次用 `$ZN mounts` 现场取 `disks[].id` / `buckets[].id`，再喂给 `--mount-disk-ids` / `--bucket-mount-ids`。
+- 区域要对齐：`$ZN mounts` 里桶带 `resource_zone`，提交时的 `--resource-zone` 必须和它一致，否则盘 / 镜像 / 区域对不上。
+
 ## 易错点
 
+- 存储不是默认全给：只传 `project_id` 不传 `mount_disk_ids`/`bucket_mount_ids`，容器里可能根本没有 `/project/fileset/...`。第一次跑某个项目时，先提交一条最小探测（`ls -la /project/fileset/<identifier>` 与目标数据目录）再上全量，别拿几小时的训练任务试。
 - 提交是 `POST /pt/api2/compute-offerings/{id}/jobs`（开发机在 `/instances`）；`GET /ai/jobs` 只能读。
 - `202` 只代表受理。`PENDING` 实测 3.5 分钟，忙时更久；夜里提交别加 `--wait`。
 - `--intent` = 幂等键：同 intent 同参数重发＝恢复原操作，改参数本地直接拒（退出码 5）。**超时后必须原 intent 原参数重发**，换 key 就是再提交一份、两份同时扣卡时。
